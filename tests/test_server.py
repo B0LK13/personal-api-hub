@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
+import subprocess
 import threading
 import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from personal_api_hub.server import (
+    DASHBOARD_HTML,
     Settings,
     audit_failures,
     health_payload,
@@ -27,6 +30,19 @@ class PayloadTests(unittest.TestCase):
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["service"], "personal-api-hub")
         self.assertIn("/health", payload["endpoints"])
+
+    def test_dashboard_script_syntax(self) -> None:
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node is not available")
+        start = DASHBOARD_HTML.index("<script>") + len("<script>")
+        end = DASHBOARD_HTML.index("</script>")
+        script = DASHBOARD_HTML[start:end]
+        with NamedTemporaryFile("w", suffix=".js", delete=True) as handle:
+            handle.write(script)
+            handle.flush()
+            result = subprocess.run([node, "--check", handle.name], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_health_payload(self) -> None:
         payload = health_payload()
@@ -116,6 +132,9 @@ class RouteTests(unittest.TestCase):
                 self.assertEqual(response.headers.get_content_type(), "text/html")
                 self.assertIn("Personal API Hub", dashboard)
                 self.assertIn("/tasks/summary", dashboard)
+                self.assertIn("No DB", dashboard)
+                self.assertIn("No scan", dashboard)
+                self.assertIn("No Ollama", dashboard)
 
                 health = self._get_json(f"{base}/health")
                 self.assertTrue(health["ok"])

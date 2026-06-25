@@ -644,7 +644,16 @@ DASHBOARD_HTML = """<!doctype html>
     }
 
     function escapeHtml(value) {
-      return String(value ?? "").replace(/[&<>"']/g, (char) => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[char]));
+      return String(value ?? "").replace(/[&<>"']/g, (char) => {
+        switch (char.charCodeAt(0)) {
+          case 34: return "&quot;";
+          case 38: return "&amp;";
+          case 39: return "&#39;";
+          case 60: return "&lt;";
+          case 62: return "&gt;";
+          default: return char;
+        }
+      });
     }
 
     function row(label, value, status = "") {
@@ -687,14 +696,14 @@ DASHBOARD_HTML = """<!doctype html>
       $("health-detail").textContent = data.health.time || "Live API";
 
       const open = data.tasks.open_total ?? Object.values(data.tasks.counts || {}).reduce((sum, value) => sum + Number(value || 0), 0);
-      $("tasks-value").textContent = data.tasks.available ? open : "--";
-      $("tasks-detail").textContent = data.tasks.available ? `${data.tasks.due_today || 0} due today, ${data.tasks.overdue || 0} overdue` : "Database unavailable";
+      $("tasks-value").textContent = data.tasks.available ? open : "No DB";
+      $("tasks-detail").textContent = data.tasks.available ? `${data.tasks.due_today || 0} due today, ${data.tasks.overdue || 0} overdue` : "Task database unavailable";
 
       const livePorts = (data.ports.ports || []).filter((port) => port.listening).length;
-      $("ports-value").textContent = data.ports.available ? livePorts : "--";
-      $("ports-detail").textContent = data.ports.available ? `${(data.ports.ports || []).length} tracked ports` : "Port scan unavailable";
+      $("ports-value").textContent = data.ports.available ? livePorts : "No scan";
+      $("ports-detail").textContent = data.ports.available ? `${(data.ports.ports || []).length} tracked ports` : "Port scanner unavailable";
 
-      $("models-value").textContent = data.models.available ? (data.models.models || []).length : "--";
+      $("models-value").textContent = data.models.available ? (data.models.models || []).length : "No Ollama";
       $("models-detail").textContent = data.models.available ? (data.models.running ? "Ollama running" : "Ollama installed") : "Ollama unavailable";
     }
 
