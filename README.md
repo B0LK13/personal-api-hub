@@ -30,6 +30,7 @@ http://127.0.0.1:8000/dashboard
 - `GET /health`
 - `GET /status`
 - `GET /tasks/summary`
+- `GET /tasks/current`
 - `GET /ports`
 - `GET /adb`
 - `GET /models`

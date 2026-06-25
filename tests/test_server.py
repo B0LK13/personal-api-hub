@@ -17,6 +17,7 @@ from personal_api_hub.server import (
     Settings,
     audit_failures,
     health_payload,
+    task_items,
     make_server,
     ports_payload,
     root_payload,
@@ -78,6 +79,52 @@ class PayloadTests(unittest.TestCase):
             self.assertEqual(payload["counts"]["Completed"], 1)
             self.assertEqual(payload["open_total"], 3)
 
+    def test_task_items(self) -> None:
+        with TemporaryDirectory() as tmp:
+            db = Path(tmp) / "tasks.db"
+            con = sqlite3.connect(db)
+            with con:
+                con.execute(
+                    """
+                    CREATE TABLE tasks (
+                        id INTEGER PRIMARY KEY,
+                        name TEXT,
+                        status TEXT,
+                        category TEXT,
+                        priority TEXT,
+                        notes TEXT,
+                        created_at TEXT,
+                        updated_at TEXT,
+                        phase INTEGER,
+                        due_date TEXT,
+                        project_id INTEGER,
+                        recurrence TEXT,
+                        github_issue TEXT,
+                        completion_time TEXT
+                    )
+                    """
+                )
+                con.executemany(
+                    """
+                    INSERT INTO tasks (id, name, status, category, priority, notes, created_at, updated_at, phase, due_date, project_id, recurrence, github_issue, completion_time)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (1, "Alpha", "Todo", "general", "high", "First note", "2026-01-01", "2026-01-02", 1, "2026-12-31", None, None, "42", None),
+                        (2, "Beta", "Completed", "general", "low", "Done note", "2026-01-01", "2026-01-03", 1, None, None, None, None, "2026-01-04"),
+                    ],
+                )
+            con.close()
+
+            payload = task_items(db, limit=5)
+            self.assertTrue(payload["available"])
+            self.assertEqual(len(payload["items"]), 1)
+            item = payload["items"][0]
+            self.assertEqual(item["name"], "Alpha")
+            self.assertEqual(item["priority"], "high")
+            self.assertEqual(item["github_issue"], "42")
+            self.assertFalse(item["overdue"])
+
     def test_status_payload_shape(self) -> None:
         payload = status_payload(Settings(db_path=Path("/tmp/no-db-for-status.db")))
         self.assertTrue(payload["ok"])
@@ -116,8 +163,32 @@ class RouteTests(unittest.TestCase):
             db = Path(tmp) / "tasks.db"
             con = sqlite3.connect(db)
             with con:
-                con.execute("CREATE TABLE tasks (status TEXT, due_date TEXT)")
-                con.execute("INSERT INTO tasks (status, due_date) VALUES ('Todo', NULL)")
+                con.execute(
+                    """
+                    CREATE TABLE tasks (
+                        id INTEGER PRIMARY KEY,
+                        name TEXT,
+                        status TEXT,
+                        category TEXT,
+                        priority TEXT,
+                        notes TEXT,
+                        created_at TEXT,
+                        updated_at TEXT,
+                        phase INTEGER,
+                        due_date TEXT,
+                        project_id INTEGER,
+                        recurrence TEXT,
+                        github_issue TEXT,
+                        completion_time TEXT
+                    )
+                    """
+                )
+                con.execute(
+                    """
+                    INSERT INTO tasks (id, name, status, category, priority, notes, created_at, updated_at, phase, due_date, project_id, recurrence, github_issue, completion_time)
+                    VALUES (1, 'Task Alpha', 'Todo', 'general', 'high', 'Open note', '2026-01-01', '2026-01-02', 0, NULL, NULL, NULL, '99', NULL)
+                    """
+                )
             con.close()
 
             server = make_server("127.0.0.1", 0, Settings(db_path=db))
@@ -130,12 +201,14 @@ class RouteTests(unittest.TestCase):
                 self.assertTrue(root["ok"])
                 self.assertIn("/status", root["endpoints"])
                 self.assertIn("/dashboard", root["endpoints"])
+                self.assertIn("/tasks/current", root["endpoints"])
 
                 with urllib.request.urlopen(f"{base}/dashboard", timeout=2) as response:
                     dashboard = response.read().decode("utf-8")
                 self.assertEqual(response.headers.get_content_type(), "text/html")
                 self.assertIn("Personal API Hub", dashboard)
                 self.assertIn("/tasks/summary", dashboard)
+                self.assertIn("Current Tasks", dashboard)
                 self.assertIn("No DB", dashboard)
                 self.assertIn("No scan", dashboard)
                 self.assertIn("No Ollama", dashboard)
@@ -145,6 +218,10 @@ class RouteTests(unittest.TestCase):
 
                 summary = self._get_json(f"{base}/tasks/summary")
                 self.assertEqual(summary["counts"]["Todo"], 1)
+
+                current = self._get_json(f"{base}/tasks/current")
+                self.assertTrue(current["available"])
+                self.assertEqual(len(current["items"]), 1)
 
                 for route in ("/ports", "/adb", "/models", "/audit/failures"):
                     payload = self._get_json(f"{base}{route}")

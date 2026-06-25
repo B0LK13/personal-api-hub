@@ -224,6 +224,61 @@ def task_summary(db_path: Path = DEFAULT_DB_PATH) -> dict[str, Any]:
     }
 
 
+def task_items(db_path: Path = DEFAULT_DB_PATH, limit: int = 12) -> dict[str, Any]:
+    if not db_path.exists():
+        return {"db_path": str(db_path), "available": False, "items": []}
+
+    try:
+        rows = db_query(
+            db_path,
+            """
+            SELECT id, name, status, category, priority, notes, created_at, updated_at, phase, due_date, project_id, recurrence, github_issue, completion_time
+            FROM tasks
+            WHERE status != 'Completed'
+            ORDER BY
+                CASE status WHEN 'In Progress' THEN 0 WHEN 'Todo' THEN 1 ELSE 2 END,
+                CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 WHEN 'low' THEN 2 ELSE 3 END,
+                CASE WHEN due_date IS NULL OR due_date = '' THEN 1 ELSE 0 END,
+                due_date ASC,
+                updated_at DESC,
+                id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        )
+    except sqlite3.Error:
+        return {"db_path": str(db_path), "available": False, "items": []}
+
+    today = datetime.now(timezone.utc).date().isoformat()
+    items = []
+    for row in rows:
+        due_date = row["due_date"]
+        note = str(row["notes"] or "").strip()
+        items.append(
+            {
+                "id": int(row["id"]),
+                "name": str(row["name"] or "").strip() or f"Task {row['id']}",
+                "status": str(row["status"] or "Unknown"),
+                "category": str(row["category"] or "general"),
+                "priority": str(row["priority"] or "medium"),
+                "phase": int(row["phase"] or 0),
+                "due_date": due_date,
+                "overdue": bool(
+                    due_date
+                    and due_date != ""
+                    and due_date < today
+                    and str(row["status"] or "") != "Completed"
+                ),
+                "updated_at": row["updated_at"],
+                "note": note[:140],
+                "github_issue": str(row["github_issue"] or ""),
+                "recurrence": str(row["recurrence"] or ""),
+            }
+        )
+
+    return {"db_path": str(db_path), "available": True, "items": items}
+
+
 def health_payload() -> dict[str, Any]:
     return {"ok": True, "service": "personal-api-hub", "time": utc_now()}
 
@@ -237,6 +292,7 @@ def root_payload() -> dict[str, Any]:
             "/health",
             "/status",
             "/tasks/summary",
+            "/tasks/current",
             "/ports",
             "/adb",
             "/models",
@@ -263,6 +319,7 @@ def status_payload(settings: Settings = Settings()) -> dict[str, Any]:
         "android": adb_status(),
         "ai": ollama_status(),
         "tasks": task_summary(settings.db_path),
+        "current_tasks": task_items(settings.db_path),
     }
 
 
@@ -523,6 +580,36 @@ DASHBOARD_HTML = """<!doctype html>
       min-width: 0;
     }
 
+    .task-item {
+      display: grid;
+      gap: 8px;
+    }
+
+    .task-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .task-badges {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+
+    .task-note {
+      color: var(--text);
+      font-size: 0.9rem;
+      overflow-wrap: anywhere;
+    }
+
+    .task-foot {
+      color: var(--muted);
+      font-size: 0.8rem;
+    }
+
     .item-main { font-weight: 650; overflow-wrap: anywhere; }
     .item-meta { color: var(--muted); font-size: 0.84rem; margin-top: 2px; overflow-wrap: anywhere; }
 
@@ -629,6 +716,13 @@ DASHBOARD_HTML = """<!doctype html>
         </section>
 
         <section class="panel">
+          <div class="panel-head"><div class="panel-title">Current Tasks</div><span id="current-tasks-badge" class="badge idle">Pending</span></div>
+          <div class="panel-body">
+            <div class="list" id="current-tasks-list"></div>
+          </div>
+        </section>
+
+        <section class="panel">
           <div class="panel-head"><div class="panel-title">Recent Failures</div><span id="audit-badge" class="badge idle">Pending</span></div>
           <div class="panel-body"><ul class="list" id="failures-list"></ul></div>
         </section>
@@ -637,7 +731,7 @@ DASHBOARD_HTML = """<!doctype html>
   </main>
 
   <script>
-    const paths = ["/health", "/status", "/ports", "/models", "/adb", "/tasks/summary", "/audit/failures"];
+    const paths = ["/health", "/status", "/ports", "/models", "/adb", "/tasks/summary", "/tasks/current", "/audit/failures"];
     const $ = (id) => document.getElementById(id);
 
     function badge(text, tone = "idle") {
@@ -679,12 +773,13 @@ DASHBOARD_HTML = """<!doctype html>
     async function refresh() {
       $("updated").textContent = "Refreshing";
       try {
-        const [health, status, ports, models, adb, tasks, audit] = await Promise.all(paths.map(loadJson));
+        const [health, status, ports, models, adb, tasks, currentTasks, audit] = await Promise.all(paths.map(loadJson));
         renderOverview({health, status, ports, models, tasks});
         renderSystem(status);
         renderPorts(ports);
         renderAndroid(adb);
         renderTasks(tasks);
+        renderCurrentTasks(currentTasks);
         renderAudit(audit);
         $("updated").textContent = `Updated ${new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"})}`;
       } catch (error) {
@@ -759,6 +854,35 @@ DASHBOARD_HTML = """<!doctype html>
       ].join("") : `<div class="empty">${escapeHtml(data.db_path || "Task database")} unavailable.</div>`;
     }
 
+    function renderCurrentTasks(data) {
+      const items = data.items || [];
+      const available = data.available;
+      const liveCount = items.length;
+      $("current-tasks-badge").outerHTML = badge(available ? `${liveCount} shown` : "No DB", available ? (liveCount ? "info" : "idle") : "warn").replace("<span", '<span id="current-tasks-badge"');
+      $("current-tasks-list").innerHTML = available ? (items.length ? items.map((item) => {
+        const statusTone = item.overdue ? "bad" : item.status === "In Progress" ? "info" : "idle";
+        const priorityTone = item.priority === "high" ? "bad" : item.priority === "medium" ? "warn" : "idle";
+        const due = item.due_date ? (item.overdue ? `Overdue ${item.due_date}` : `Due ${item.due_date}`) : "No due date";
+        const note = item.note ? item.note : "No notes";
+        const issue = item.github_issue ? `Issue ${item.github_issue}` : "";
+        const metaBits = [item.category, `phase ${item.phase}`, due, issue].filter(Boolean);
+        return `
+          <article class="item task-item">
+            <div class="task-head">
+              <div class="item-main">${escapeHtml(item.name)}</div>
+              <div class="task-badges">
+                ${badge(item.status, statusTone)}
+                ${badge(item.priority, priorityTone)}
+              </div>
+            </div>
+            <div class="item-meta">${escapeHtml(metaBits.join(" | "))}</div>
+            <div class="task-note">${escapeHtml(note)}</div>
+            <div class="task-foot">Updated ${escapeHtml(item.updated_at || "unknown")}</div>
+          </article>
+        `;
+      }).join("") : `<div class="empty">No open tasks.</div>`) : `<div class="empty">${escapeHtml(data.db_path || "Task database")} unavailable.</div>`;
+    }
+
     function renderAudit(data) {
       const failures = data.failures || [];
       $("audit-badge").outerHTML = badge(data.available ? `${failures.length} recent` : "No DB", data.available ? (failures.length ? "warn" : "ok") : "idle").replace("<span", '<span id="audit-badge"');
@@ -800,6 +924,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             "/health": health_payload,
             "/status": lambda: status_payload(self.settings),
             "/tasks/summary": lambda: task_summary(self.settings.db_path),
+            "/tasks/current": lambda: task_items(self.settings.db_path),
             "/ports": lambda: ports_payload(self.settings.dev_ports),
             "/adb": android_payload,
             "/models": models_payload,
