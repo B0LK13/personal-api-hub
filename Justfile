@@ -31,6 +31,8 @@ smoke:
     pid=$!
     trap 'kill $pid 2>/dev/null || true' EXIT
     sleep 1
+    if ! kill -0 "$pid" 2>/dev/null; then wait "$pid"; fi
+    python3 -c 'import urllib.request; response = urllib.request.urlopen("http://127.0.0.1:8000/dashboard", timeout=3); print("/dashboard", response.headers.get_content_type())'
     python3 -c 'import json, urllib.request; [print(path, json.loads(urllib.request.urlopen("http://127.0.0.1:8000" + path, timeout=3).read().decode("utf-8")).get("ok", "ok")) for path in ("/health", "/status", "/tasks/summary", "/ports", "/adb", "/models", "/audit/failures")]'
 
 # Full local validation

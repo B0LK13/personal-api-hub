@@ -109,6 +109,13 @@ class RouteTests(unittest.TestCase):
                 root = self._get_json(f"{base}/")
                 self.assertTrue(root["ok"])
                 self.assertIn("/status", root["endpoints"])
+                self.assertIn("/dashboard", root["endpoints"])
+
+                with urllib.request.urlopen(f"{base}/dashboard", timeout=2) as response:
+                    dashboard = response.read().decode("utf-8")
+                self.assertEqual(response.headers.get_content_type(), "text/html")
+                self.assertIn("Personal API Hub", dashboard)
+                self.assertIn("/tasks/summary", dashboard)
 
                 health = self._get_json(f"{base}/health")
                 self.assertTrue(health["ok"])

@@ -14,6 +14,7 @@ python3 -m personal_api_hub --host 0.0.0.0 --port 8000
 
 ## Endpoints
 
+- `GET /dashboard`
 - `GET /health`
 - `GET /status`
 - `GET /tasks/summary`
