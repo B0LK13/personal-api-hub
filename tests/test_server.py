@@ -1,0 +1,126 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from personal_api_hub.server import (
+    Settings,
+    audit_failures,
+    health_payload,
+    make_server,
+    ports_payload,
+    status_payload,
+    task_summary,
+)
+
+
+class PayloadTests(unittest.TestCase):
+    def test_health_payload(self) -> None:
+        payload = health_payload()
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["service"], "personal-api-hub")
+        self.assertIn("time", payload)
+
+    def test_task_summary_missing_db(self) -> None:
+        payload = task_summary(Path("/tmp/does-not-exist-personal-api-hub.db"))
+        self.assertFalse(payload["available"])
+        self.assertEqual(payload["counts"], {})
+
+    def test_task_summary_counts(self) -> None:
+        with TemporaryDirectory() as tmp:
+            db = Path(tmp) / "tasks.db"
+            con = sqlite3.connect(db)
+            with con:
+                con.execute("CREATE TABLE tasks (status TEXT, due_date TEXT)")
+                con.executemany(
+                    "INSERT INTO tasks (status, due_date) VALUES (?, ?)",
+                    [("Todo", None), ("Todo", "2099-01-01"), ("In Progress", None), ("Completed", None)],
+                )
+            con.close()
+
+            payload = task_summary(db)
+            self.assertTrue(payload["available"])
+            self.assertEqual(payload["counts"]["Todo"], 2)
+            self.assertEqual(payload["counts"]["In Progress"], 1)
+            self.assertEqual(payload["counts"]["Completed"], 1)
+            self.assertEqual(payload["open_total"], 3)
+
+    def test_status_payload_shape(self) -> None:
+        payload = status_payload(Settings(db_path=Path("/tmp/no-db-for-status.db")))
+        self.assertTrue(payload["ok"])
+        self.assertIn("device", payload)
+        self.assertIn("runtime", payload)
+        self.assertIn("android", payload)
+        self.assertIn("tasks", payload)
+
+    def test_ports_payload_shape(self) -> None:
+        payload = ports_payload(("8000", "5173"))
+        self.assertIn("available", payload)
+        self.assertEqual([entry["port"] for entry in payload["ports"]], ["8000", "5173"])
+        self.assertTrue(all("listening" in entry for entry in payload["ports"]))
+
+    def test_audit_failures(self) -> None:
+        with TemporaryDirectory() as tmp:
+            db = Path(tmp) / "audit.db"
+            con = sqlite3.connect(db)
+            with con:
+                con.execute("CREATE TABLE audit_log (ts TEXT, command TEXT, exit_code INTEGER)")
+                con.executemany(
+                    "INSERT INTO audit_log (ts, command, exit_code) VALUES (?, ?, ?)",
+                    [("2026-01-01T00:00:00", "ok", 0), ("2026-01-01T00:01:00", "bad   command", 2)],
+                )
+            con.close()
+
+            payload = audit_failures(db)
+            self.assertTrue(payload["available"])
+            self.assertEqual(len(payload["failures"]), 1)
+            self.assertEqual(payload["failures"][0]["command"], "bad command")
+
+
+class RouteTests(unittest.TestCase):
+    def test_routes(self) -> None:
+        with TemporaryDirectory() as tmp:
+            db = Path(tmp) / "tasks.db"
+            con = sqlite3.connect(db)
+            with con:
+                con.execute("CREATE TABLE tasks (status TEXT, due_date TEXT)")
+                con.execute("INSERT INTO tasks (status, due_date) VALUES ('Todo', NULL)")
+            con.close()
+
+            server = make_server("127.0.0.1", 0, Settings(db_path=db))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            host, port = server.server_address
+            base = f"http://{host}:{port}"
+            try:
+                health = self._get_json(f"{base}/health")
+                self.assertTrue(health["ok"])
+
+                summary = self._get_json(f"{base}/tasks/summary")
+                self.assertEqual(summary["counts"]["Todo"], 1)
+
+                for route in ("/ports", "/adb", "/models", "/audit/failures"):
+                    payload = self._get_json(f"{base}{route}")
+                    self.assertIsInstance(payload, dict)
+
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    urllib.request.urlopen(f"{base}/missing", timeout=2)
+                self.assertEqual(error.exception.code, 404)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+    def _get_json(self, url: str) -> dict:
+        with urllib.request.urlopen(url, timeout=2) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()

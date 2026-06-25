@@ -7,11 +7,11 @@ Focus: HTTP endpoints, SQLite persistence, tests, OpenAPI docs
 ## First Usable Version
 
 - [ ] Define one user workflow that can be completed in under two minutes.
-- [ ] Build the first end-to-end path with real input and visible output.
-- [ ] Add one fast check: unit test, smoke test, or CLI dry run.
-- [ ] Run locally with `uvicorn main:app --reload --host 0.0.0.0`.
+- [x] Build the first end-to-end path with real input and visible output.
+- [x] Add one fast check: unit test, smoke test, or CLI dry run.
+- [x] Run locally with `python3 -m personal_api_hub --host 0.0.0.0 --port 8000`.
 - [ ] Validate on phone/browser through port 8000.
-- [ ] Commit the first working slice.
+- [x] Commit the first working slice.
 
 ## Feature Tracks
 
@@ -28,7 +28,7 @@ Focus: HTTP endpoints, SQLite persistence, tests, OpenAPI docs
 
 ```bash
 pixel-lab brief
-uvicorn main:app --reload --host 0.0.0.0
+python3 -m personal_api_hub --host 0.0.0.0 --port 8000
 pixel-lab tunnel
 just test
 ```
