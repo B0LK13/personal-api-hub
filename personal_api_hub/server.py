@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -16,7 +17,7 @@ from typing import Any
 
 
 HOME = Path.home()
-DEFAULT_DB_PATH = HOME / "vibe_coding.db"
+DEFAULT_DB_PATH = Path(os.environ.get("VIBE_DB_PATH", HOME / "vibe_coding.db"))
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8000
 DEFAULT_DEV_PORTS = ("3000", "5173", "8000", "8080", "8384", "11434")

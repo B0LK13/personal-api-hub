@@ -13,6 +13,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from personal_api_hub.server import (
     DASHBOARD_HTML,
+    DEFAULT_DB_PATH,
     Settings,
     audit_failures,
     health_payload,
@@ -49,6 +50,9 @@ class PayloadTests(unittest.TestCase):
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["service"], "personal-api-hub")
         self.assertIn("time", payload)
+
+    def test_default_db_path_points_to_home_vibe_database(self) -> None:
+        self.assertEqual(DEFAULT_DB_PATH, Path.home() / "vibe_coding.db")
 
     def test_task_summary_missing_db(self) -> None:
         payload = task_summary(Path("/tmp/does-not-exist-personal-api-hub.db"))
