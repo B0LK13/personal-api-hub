@@ -15,12 +15,19 @@ from personal_api_hub.server import (
     health_payload,
     make_server,
     ports_payload,
+    root_payload,
     status_payload,
     task_summary,
 )
 
 
 class PayloadTests(unittest.TestCase):
+    def test_root_payload(self) -> None:
+        payload = root_payload()
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["service"], "personal-api-hub")
+        self.assertIn("/health", payload["endpoints"])
+
     def test_health_payload(self) -> None:
         payload = health_payload()
         self.assertTrue(payload["ok"])
@@ -99,6 +106,10 @@ class RouteTests(unittest.TestCase):
             host, port = server.server_address
             base = f"http://{host}:{port}"
             try:
+                root = self._get_json(f"{base}/")
+                self.assertTrue(root["ok"])
+                self.assertIn("/status", root["endpoints"])
+
                 health = self._get_json(f"{base}/health")
                 self.assertTrue(health["ok"])
 

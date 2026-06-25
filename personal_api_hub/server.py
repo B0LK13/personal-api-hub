@@ -227,6 +227,22 @@ def health_payload() -> dict[str, Any]:
     return {"ok": True, "service": "personal-api-hub", "time": utc_now()}
 
 
+def root_payload() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "service": "personal-api-hub",
+        "endpoints": [
+            "/health",
+            "/status",
+            "/tasks/summary",
+            "/ports",
+            "/adb",
+            "/models",
+            "/audit/failures",
+        ],
+    }
+
+
 def status_payload(settings: Settings = Settings()) -> dict[str, Any]:
     return {
         "ok": True,
@@ -256,6 +272,7 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         routes = {
+            "/": root_payload,
             "/health": health_payload,
             "/status": lambda: status_payload(self.settings),
             "/tasks/summary": lambda: task_summary(self.settings.db_path),
