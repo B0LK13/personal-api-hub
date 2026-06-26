@@ -4,11 +4,16 @@ A standalone Android port of the [Personal API Hub](../). The Python HTTP server
 
 ## What it does
 
-- Runs the Personal API Hub server locally on `127.0.0.1:8000` inside the app.
+- Runs the Personal API Hub server locally on `127.0.0.1:8001` inside the app.
 - Shows workstation status and open tasks.
 - Lets you create, edit and delete tasks.
+- Swipe a task right to complete (with Undo) or left to delete (with confirmation).
+- Search and filter the task list by text and status.
 - Relative due dates, project names, tags and GitHub issue links.
-- Pull-to-refresh and a settings screen for the server URL.
+- Pull-to-refresh and a settings screen for the server URL, API key and connection test.
+- Offline cache (Room): the dashboard shows the last-known tasks with an offline banner when the server is unreachable.
+- Home-screen widget (Glance) with the open-task count and next due task.
+- Periodic background check that notifies you when tasks are overdue.
 - Optional remote mode: point the app at a Personal API Hub server running on your workstation or the cloud.
 
 ## Requirements
@@ -25,10 +30,21 @@ A standalone Android port of the [Personal API Hub](../). The Python HTTP server
 4. (Optional) Open **Settings** to switch to a remote server URL, e.g.:
 
    ```text
-   http://192.168.1.100:8000
+   http://192.168.1.100:8001
    ```
 
 5. (Optional) Set `GitHub repo` to something like `pixel-lab/vibe-coding` so issue numbers become tappable links.
+6. (Optional) Set `API key` if the target server is started with `API_KEY=…`. The app sends it as the `X-API-Key` header; leave it blank for the bundled/LAN server.
+
+## Authentication (remote mode)
+
+The server is unauthenticated by default. To require a key (recommended when exposing it beyond your LAN), start it with an `API_KEY`:
+
+```bash
+API_KEY=your-secret python3 -m personal_api_hub --host 0.0.0.0 --port 8001
+```
+
+Every request then needs a matching `X-API-Key` header except `/` and `/health` (kept open for health checks). Set the same value in the app's **Settings → API key** and use **Test connection** to confirm it works.
 
 ## Project structure
 
@@ -74,13 +90,39 @@ APKs are written to:
 - `app/build/outputs/apk/debug/app-debug.apk`
 - `app/build/outputs/apk/release/app-release-unsigned.apk`
 
-To produce a signed release APK, add a signing config to `app/build.gradle.kts` or sign the unsigned APK manually:
+### Signed release builds
 
-```bash
-keytool -genkey -v -keystore release.keystore -alias hub -keyalg RSA -validity 10000
-zipalign -v 4 app-release-unsigned.apk app-release-aligned.apk
-apksigner sign --ks release.keystore --ks-key-alias hub app-release-aligned.apk
-```
+`app/build.gradle.kts` reads signing credentials from a gitignored
+`android-app/keystore.properties` (for local builds) or from environment
+variables (for CI). When neither is present, `assembleRelease` produces the
+unsigned APK above.
+
+1. Create a keystore:
+
+   ```bash
+   keytool -genkey -v -keystore release.keystore -alias hub -keyalg RSA -validity 10000
+   ```
+
+2. Create `android-app/keystore.properties` (kept out of git):
+
+   ```properties
+   storeFile=release.keystore
+   storePassword=••••••
+   keyAlias=hub
+   keyPassword=••••••
+   ```
+
+3. Build the signed APK:
+
+   ```bash
+   ./gradlew assembleRelease   # → app/build/outputs/apk/release/app-release.apk
+   ```
+
+In CI the same fields come from the `KEYSTORE_FILE`, `KEYSTORE_PASSWORD`,
+`KEY_ALIAS` and `KEY_PASSWORD` secrets. The `android` job in
+`.github/workflows/ci.yml` always assembles a debug APK (uploaded as an
+artifact) and additionally assembles a signed release when those secrets are
+configured.
 
 ### ARM64 Linux / Termux note
 
