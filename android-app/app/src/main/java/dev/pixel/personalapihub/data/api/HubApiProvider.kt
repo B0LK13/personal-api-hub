@@ -1,11 +1,20 @@
 package dev.pixel.personalapihub.data.api
 
-class HubApiProvider(initialBaseUrl: String) {
+class HubApiProvider(initialBaseUrl: String, initialApiKey: String = "") {
 
-    var api: HubApi = HubApi(initialBaseUrl)
-        private set
+    private var baseUrl: String = initialBaseUrl
+    private var apiKey: String = initialApiKey
+
+    var api: HubApiClient = HubApi(initialBaseUrl, initialApiKey)
+        internal set
+
+    fun update(baseUrl: String, apiKey: String) {
+        this.baseUrl = baseUrl
+        this.apiKey = apiKey
+        api = HubApi(baseUrl, apiKey)
+    }
 
     fun updateBaseUrl(baseUrl: String) {
-        api = HubApi(baseUrl)
+        update(baseUrl, apiKey)
     }
 }

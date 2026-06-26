@@ -35,7 +35,7 @@ fun PersonalApiHubApp() {
     NavHost(navController = navController, startDestination = Routes.DASHBOARD) {
         composable(Routes.DASHBOARD) {
             val viewModel: DashboardViewModel = viewModel {
-                DashboardViewModel(provider, settingsRepository)
+                DashboardViewModel(provider, app.cacheStore)
             }
             DashboardScreen(
                 viewModel = viewModel,

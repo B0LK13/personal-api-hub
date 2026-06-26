@@ -17,6 +17,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -26,9 +28,12 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.pixel.personalapihub.R
 import dev.pixel.personalapihub.data.api.HubApiProvider
+import dev.pixel.personalapihub.ui.theme.AccentBad
+import dev.pixel.personalapihub.ui.theme.AccentOk
 import dev.pixel.personalapihub.ui.theme.Background
 import dev.pixel.personalapihub.ui.theme.TextPrimary
 
@@ -87,6 +92,44 @@ fun SettingsScreen(
                 singleLine = true
             )
 
+            OutlinedTextField(
+                value = state.apiKey,
+                onValueChange = viewModel::updateApiKey,
+                label = { Text(stringResource(R.string.api_key_label)) },
+                supportingText = { Text(stringResource(R.string.api_key_hint)) },
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedButton(
+                    onClick = viewModel::testConnection,
+                    enabled = !state.testing && state.serverUrl.isNotBlank()
+                ) {
+                    if (state.testing) {
+                        CircularProgressIndicator(modifier = Modifier.height(18.dp))
+                    } else {
+                        Text(stringResource(R.string.test_connection))
+                    }
+                }
+                state.testResult?.let { result ->
+                    val (text, color) = if (result.ok) {
+                        stringResource(R.string.connection_ok, result.latencyMs ?: 0) to AccentOk
+                    } else {
+                        (result.message ?: stringResource(R.string.connection_failed)) to AccentBad
+                    }
+                    Text(
+                        text = text,
+                        color = color,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            }
+
             Spacer(modifier = Modifier.height(16.dp))
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -97,7 +140,10 @@ fun SettingsScreen(
                 Button(
                     onClick = {
                         viewModel.save {
-                            provider.updateBaseUrl(viewModel.uiState.serverUrl.trim())
+                            provider.update(
+                                viewModel.uiState.serverUrl.trim(),
+                                viewModel.uiState.apiKey.trim()
+                            )
                             onBack()
                         }
                     }

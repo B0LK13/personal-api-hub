@@ -17,8 +17,14 @@ private const val NOTIFICATION_ID = 1
 
 class HubServerService : Service() {
 
+    companion object {
+        const val EXTRA_GITHUB_REPO = "github_repo"
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(NOTIFICATION_ID, buildNotification())
+
+        val githubRepo = intent?.getStringExtra(EXTRA_GITHUB_REPO) ?: ""
 
         Thread {
             try {
@@ -27,8 +33,8 @@ class HubServerService : Service() {
                 }
                 val py = Python.getInstance()
                 val module = py.getModule("personal_api_hub.android_server")
-                module.callAttr("start", filesDir.absolutePath)
-                Log.i(TAG, "Personal API Hub server started on 127.0.0.1:8000")
+                module.callAttr("start", filesDir.absolutePath, githubRepo)
+                Log.i(TAG, "Personal API Hub server started on 127.0.0.1:8001")
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to start Python server", e)
             }
@@ -53,7 +59,7 @@ class HubServerService : Service() {
 
         return NotificationCompat.Builder(this, channelId)
             .setContentTitle("Personal API Hub")
-            .setContentText("Local server running on 127.0.0.1:8000")
+            .setContentText("Local server running on 127.0.0.1:8001")
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setOngoing(true)
             .build()

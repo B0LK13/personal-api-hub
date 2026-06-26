@@ -2,8 +2,10 @@
 
 package dev.pixel.personalapihub.data.api
 
+import dev.pixel.personalapihub.data.model.AuditFailuresResponse
 import dev.pixel.personalapihub.data.model.EnrichmentPreview
 import dev.pixel.personalapihub.data.model.EnrichmentResult
+import dev.pixel.personalapihub.data.model.PortResponse
 import dev.pixel.personalapihub.data.model.TaskListResponse
 import dev.pixel.personalapihub.data.model.TaskPatch
 import dev.pixel.personalapihub.data.model.TaskResponse
@@ -21,6 +23,7 @@ import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.patch
 import io.ktor.client.request.post
+import io.ktor.client.request.header
 import io.ktor.client.request.setBody
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
@@ -28,7 +31,7 @@ import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.json.Json
 
-class HubApi(baseUrl: String) {
+class HubApi(baseUrl: String, apiKey: String = "") : HubApiClient {
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -48,6 +51,9 @@ class HubApi(baseUrl: String) {
         defaultRequest {
             url(baseUrl.removeSuffix("/"))
             contentType(ContentType.Application.Json)
+            if (apiKey.isNotBlank()) {
+                header("X-API-Key", apiKey)
+            }
         }
         install(HttpRequestRetry) {
             maxRetries = 3
@@ -69,23 +75,28 @@ class HubApi(baseUrl: String) {
         }
     }
 
-    suspend fun getStatus(): WorkstationStatus = client.get("/status").body()
+    override suspend fun getStatus(): WorkstationStatus = client.get("/status").body()
 
-    suspend fun getCurrentTasks(): TaskListResponse = client.get("/tasks/current").body()
+    override suspend fun getCurrentTasks(): TaskListResponse = client.get("/tasks/current").body()
 
-    suspend fun getTask(id: Int): TaskResponse = client.get("/tasks/$id").body()
+    override suspend fun getPorts(): PortResponse = client.get("/ports").body()
 
-    suspend fun createTask(patch: TaskPatch): TaskResponse =
+    override suspend fun getAuditFailures(): AuditFailuresResponse =
+        client.get("/audit/failures").body()
+
+    override suspend fun getTask(id: Int): TaskResponse = client.get("/tasks/$id").body()
+
+    override suspend fun createTask(patch: TaskPatch): TaskResponse =
         client.post("/tasks") { setBody(patch) }.body()
 
-    suspend fun updateTask(id: Int, patch: TaskPatch): TaskResponse =
+    override suspend fun updateTask(id: Int, patch: TaskPatch): TaskResponse =
         client.patch("/tasks/$id") { setBody(patch) }.body()
 
-    suspend fun deleteTask(id: Int): TaskResponse = client.delete("/tasks/$id").body()
+    override suspend fun deleteTask(id: Int): TaskResponse = client.delete("/tasks/$id").body()
 
-    suspend fun enrichmentPreview(): EnrichmentPreview =
+    override suspend fun enrichmentPreview(): EnrichmentPreview =
         client.get("/tasks/enrich/preview").body()
 
-    suspend fun enrichmentApply(): EnrichmentResult =
+    override suspend fun enrichmentApply(): EnrichmentResult =
         client.post("/tasks/enrich/apply").body()
 }

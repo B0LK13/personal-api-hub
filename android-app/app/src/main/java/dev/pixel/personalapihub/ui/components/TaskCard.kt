@@ -1,6 +1,9 @@
 package dev.pixel.personalapihub.ui.components
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,14 +11,24 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.DismissDirection
+import androidx.compose.material.DismissValue
+import androidx.compose.material.ExperimentalMaterialApi
+import androidx.compose.material.SwipeToDismiss
+import androidx.compose.material.rememberDismissState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.pixel.personalapihub.data.model.Task
@@ -38,6 +52,77 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 
+/**
+ * Wraps [TaskCard] with swipe gestures: swipe right to complete (recoverable via
+ * Undo), swipe left to request deletion (confirmed by the caller before the hard
+ * delete). The delete direction never auto-dismisses — [onRequestDelete] is fired
+ * and the card snaps back so a confirmation dialog can decide.
+ */
+@OptIn(ExperimentalMaterialApi::class)
+@Composable
+fun SwipeableTaskCard(
+    task: Task,
+    githubRepo: String,
+    onClick: () -> Unit,
+    onComplete: () -> Unit,
+    onRequestDelete: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val dismissState = rememberDismissState(
+        confirmStateChange = { value ->
+            when (value) {
+                DismissValue.DismissedToEnd -> {
+                    onComplete()
+                    true
+                }
+                DismissValue.DismissedToStart -> {
+                    onRequestDelete()
+                    false
+                }
+                else -> false
+            }
+        }
+    )
+    SwipeToDismiss(
+        state = dismissState,
+        modifier = modifier,
+        directions = setOf(DismissDirection.StartToEnd, DismissDirection.EndToStart),
+        background = {
+            val toComplete = dismissState.dismissDirection == DismissDirection.StartToEnd
+            val color = if (toComplete) AccentOk else AccentBad
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(color.copy(alpha = 0.18f))
+                    .padding(horizontal = 20.dp),
+                contentAlignment = if (toComplete) Alignment.CenterStart else Alignment.CenterEnd
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (toComplete) {
+                        Icon(Icons.Default.Check, contentDescription = null, tint = color)
+                        Text("Complete", color = color, style = MaterialTheme.typography.labelLarge)
+                    } else {
+                        Text("Delete", color = color, style = MaterialTheme.typography.labelLarge)
+                        Icon(Icons.Default.Delete, contentDescription = null, tint = color)
+                    }
+                }
+            }
+        },
+        dismissContent = {
+            TaskCard(
+                task = task,
+                githubRepo = githubRepo,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onClick
+            )
+        }
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TaskCard(
@@ -46,6 +131,7 @@ fun TaskCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     val statusColor = when {
         task.overdue -> AccentBad
         task.status == "In Progress" -> AccentInfo
@@ -95,9 +181,15 @@ fun TaskCard(
                     Meta("Phase: ${task.phase}")
                     relativeDue(task.dueDate, task.overdue)?.let { Meta(it) }
                     task.githubIssue?.let { issue ->
-                        if (githubRepo.isNotBlank()) {
-                            Meta("Issue #$issue")
-                        }
+                        IssueLink(
+                            issue = issue,
+                            githubRepo = githubRepo,
+                            onOpen = { url ->
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                )
+                            }
+                        )
                     }
                 }
                 if (task.tags.isNotEmpty()) {
@@ -107,7 +199,12 @@ fun TaskCard(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         task.tags.forEach { tag ->
-                            TagPill(tag.name, Color(android.graphics.Color.parseColor(tag.color)))
+                            val tagColor = try {
+                                Color(android.graphics.Color.parseColor(tag.color))
+                            } catch (_: Exception) {
+                                TextMuted
+                            }
+                            TagPill(tag.name, tagColor)
                         }
                     }
                 }
@@ -119,6 +216,14 @@ fun TaskCard(
                         color = TextPrimary.copy(alpha = 0.92f),
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+                task.updatedAt?.let {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Updated $it",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted
                     )
                 }
             }
@@ -146,6 +251,22 @@ private fun Meta(text: String) {
         style = MaterialTheme.typography.bodyMedium,
         color = TextMuted
     )
+}
+
+@Composable
+private fun IssueLink(issue: String, githubRepo: String, onOpen: (String) -> Unit) {
+    val text = "Issue #$issue"
+    val url = if (githubRepo.isNotBlank()) "https://github.com/$githubRepo/issues/$issue" else ""
+    if (url.isNotBlank()) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = AccentInfo,
+            modifier = Modifier.clickable { onOpen(url) }
+        )
+    } else {
+        Meta(text)
+    }
 }
 
 @Composable

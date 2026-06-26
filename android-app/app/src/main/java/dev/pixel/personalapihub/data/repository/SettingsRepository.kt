@@ -16,6 +16,7 @@ class SettingsRepository(private val context: Context) {
     private object Keys {
         val SERVER_URL = stringPreferencesKey("server_url")
         val GITHUB_REPO = stringPreferencesKey("github_repo")
+        val API_KEY = stringPreferencesKey("api_key")
     }
 
     val serverUrl: Flow<String> = context.dataStore.data.map { prefs ->
@@ -24,6 +25,10 @@ class SettingsRepository(private val context: Context) {
 
     val githubRepo: Flow<String> = context.dataStore.data.map { prefs ->
         prefs[Keys.GITHUB_REPO] ?: ""
+    }
+
+    val apiKey: Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[Keys.API_KEY] ?: ""
     }
 
     suspend fun setServerUrl(url: String) {
@@ -38,7 +43,13 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun setApiKey(key: String) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.API_KEY] = key
+        }
+    }
+
     companion object {
-        const val DEFAULT_URL = "http://127.0.0.1:8000"
+        const val DEFAULT_URL = "http://127.0.0.1:8001"
     }
 }
