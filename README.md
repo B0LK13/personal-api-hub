@@ -31,10 +31,27 @@ http://127.0.0.1:8000/dashboard
 - `GET /status`
 - `GET /tasks/summary`
 - `GET /tasks/current`
+- `GET /tasks/{id}`
+- `POST /tasks`
+- `PATCH /tasks/{id}`
+- `DELETE /tasks/{id}`
+- `GET /tasks/enrich/preview`
+- `POST /tasks/enrich/apply`
 - `GET /ports`
 - `GET /adb`
 - `GET /models`
 - `GET /audit/failures`
+
+## Android app
+
+A native Android companion app is in [`android-app/`](android-app/). It connects to the Python server over your local Wi-Fi network.
+
+```bash
+cd android-app
+./gradlew assembleDebug
+```
+
+See [`android-app/README.md`](android-app/README.md) for setup instructions.
 
 ## Build Loop
 
@@ -58,7 +75,7 @@ This project includes Fly.io deployment files. Authenticate once, then deploy:
 ```bash
 /root/.fly/bin/flyctl auth login
 /root/.fly/bin/flyctl apps create personal-api-hub
-deploy fly --prod
+/root/.fly/bin/flyctl deploy --prod
 ```
 
 If `personal-api-hub` is already taken, change the `app` value in `fly.toml` and create that app name instead.

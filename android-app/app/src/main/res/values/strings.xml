@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">Personal API Hub</string>
+    <string name="dashboard_title">Workstation</string>
+    <string name="settings_title">Settings</string>
+    <string name="edit_task_title">Edit task</string>
+    <string name="new_task_title">New task</string>
+    <string name="server_url_label">Server URL</string>
+    <string name="github_repo_label">GitHub repo</string>
+    <string name="save">Save</string>
+    <string name="cancel">Cancel</string>
+    <string name="delete">Delete</string>
+    <string name="refresh">Refresh</string>
+    <string name="settings">Settings</string>
+    <string name="open_tasks">Open Tasks</string>
+    <string name="new_task">New task</string>
+    <string name="offline">Offline</string>
+    <string name="online">Online</string>
+</resources>
