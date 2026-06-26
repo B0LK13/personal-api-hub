@@ -14,6 +14,7 @@ import dev.pixel.personalapihub.data.model.Task
 import dev.pixel.personalapihub.data.model.TaskPatch
 import dev.pixel.personalapihub.data.model.TaskSummary
 import dev.pixel.personalapihub.data.model.WorkstationStatus
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class DashboardViewModel(
@@ -50,54 +51,70 @@ class DashboardViewModel(
     fun updateStatusFilter(value: String?) { statusFilter = value }
 
     init {
-        load()
+        // The embedded Python server can take a few seconds to bind on a cold
+        // start, so retry the very first load before falling back to offline.
+        load(retries = 4)
     }
 
-    fun load() {
+    fun load(retries: Int = 0) {
         viewModelScope.launch {
             uiState = uiState.copy(isLoading = true, error = null)
-            try {
-                val status = hubApi.getStatus()
-                githubRepo = status.config.githubRepo
-                val ports = hubApi.getPorts()
-                val audit = hubApi.getAuditFailures()
-                val enrichment = hubApi.enrichmentPreview()
-                uiState = uiState.copy(
-                    isLoading = false,
-                    isOnline = status.ok,
-                    isStale = false,
-                    status = status,
-                    tasks = status.tasks,
-                    items = status.currentTasks.items,
-                    ports = ports,
-                    auditFailures = audit,
-                    enrichment = enrichment,
-                    lastUpdated = status.time,
-                    error = if (!status.currentTasks.available) "Task database unavailable" else null
-                )
-                if (status.currentTasks.available) {
-                    cache?.save(status.currentTasks.items, status.tasks, status.time)
-                }
-            } catch (e: Exception) {
-                val snapshot = cache?.load()
-                if (snapshot != null && snapshot.items.isNotEmpty()) {
+            var attempt = 0
+            while (true) {
+                try {
+                    val status = hubApi.getStatus()
+                    githubRepo = status.config.githubRepo
+                    val ports = hubApi.getPorts()
+                    val audit = hubApi.getAuditFailures()
+                    val enrichment = hubApi.enrichmentPreview()
                     uiState = uiState.copy(
                         isLoading = false,
-                        isOnline = false,
-                        isStale = true,
-                        items = snapshot.items,
-                        tasks = snapshot.summary ?: uiState.tasks,
-                        lastUpdated = snapshot.updatedAt,
-                        error = null
+                        isOnline = status.ok,
+                        isStale = false,
+                        status = status,
+                        tasks = status.tasks,
+                        items = status.currentTasks.items,
+                        ports = ports,
+                        auditFailures = audit,
+                        enrichment = enrichment,
+                        lastUpdated = status.time,
+                        error = if (!status.currentTasks.available) "Task database unavailable" else null
                     )
-                } else {
-                    uiState = uiState.copy(
-                        isLoading = false,
-                        isOnline = false,
-                        error = e.message ?: "Unknown error"
-                    )
+                    if (status.currentTasks.available) {
+                        cache?.save(status.currentTasks.items, status.tasks, status.time)
+                    }
+                    return@launch
+                } catch (e: Exception) {
+                    if (attempt < retries) {
+                        attempt++
+                        delay(1500)
+                        continue
+                    }
+                    handleLoadFailure(e)
+                    return@launch
                 }
             }
+        }
+    }
+
+    private suspend fun handleLoadFailure(e: Exception) {
+        val snapshot = cache?.load()
+        if (snapshot != null && snapshot.items.isNotEmpty()) {
+            uiState = uiState.copy(
+                isLoading = false,
+                isOnline = false,
+                isStale = true,
+                items = snapshot.items,
+                tasks = snapshot.summary ?: uiState.tasks,
+                lastUpdated = snapshot.updatedAt,
+                error = null
+            )
+        } else {
+            uiState = uiState.copy(
+                isLoading = false,
+                isOnline = false,
+                error = e.message ?: "Unknown error"
+            )
         }
     }
 

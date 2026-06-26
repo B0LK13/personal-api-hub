@@ -5,12 +5,15 @@ import dev.pixel.personalapihub.data.model.TaskListResponse
 import dev.pixel.personalapihub.data.model.WorkstationStatus
 import dev.pixel.personalapihub.ui.dashboard.DashboardViewModel
 import java.io.IOException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class DashboardViewModelTest {
 
     @get:Rule
@@ -44,6 +47,9 @@ class DashboardViewModelTest {
     fun load_failure_marks_offline() {
         val fake = FakeHubApi().apply { statusError = IOException("boom") }
         val vm = DashboardViewModel(provider(fake))
+
+        // Fast-forward the startup retry delays.
+        mainDispatcherRule.scheduler.advanceUntilIdle()
 
         assertFalse(vm.uiState.isOnline)
         assertFalse(vm.uiState.isLoading)

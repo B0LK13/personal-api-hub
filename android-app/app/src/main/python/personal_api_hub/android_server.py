@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import os
+import pkgutil
 import sqlite3
 import threading
 from pathlib import Path
 
 
 def _schema_sql() -> str:
-    schema_path = Path(__file__).with_name("schema.sql")
-    return schema_path.read_text(encoding="utf-8")
+    # Read through the package loader so this works both on a real filesystem
+    # and when the package is imported from Chaquopy's bundled ZIP, where
+    # __file__ is not a readable path.
+    data = pkgutil.get_data("personal_api_hub", "schema.sql")
+    if data is None:
+        raise FileNotFoundError("personal_api_hub/schema.sql not found")
+    return data.decode("utf-8")
 
 
 def _ensure_database(db_path: Path) -> None:

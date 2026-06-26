@@ -2,7 +2,7 @@ package dev.pixel.personalapihub
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.TestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -11,12 +11,15 @@ import org.junit.runner.Description
 
 /**
  * Swaps `Dispatchers.Main` for an [UnconfinedTestDispatcher] so `viewModelScope`
- * coroutines run eagerly on the test thread.
+ * coroutines run eagerly on the test thread. Exposes the [scheduler] so tests
+ * can fast-forward `delay()` calls (e.g. the dashboard's startup retries).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainDispatcherRule(
-    private val dispatcher: TestDispatcher = UnconfinedTestDispatcher()
+    val scheduler: TestCoroutineScheduler = TestCoroutineScheduler()
 ) : TestWatcher() {
+    private val dispatcher = UnconfinedTestDispatcher(scheduler)
+
     override fun starting(description: Description) {
         Dispatchers.setMain(dispatcher)
     }
