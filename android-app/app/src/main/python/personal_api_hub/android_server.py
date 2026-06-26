@@ -25,14 +25,16 @@ def _ensure_database(db_path: Path) -> None:
         con.close()
 
 
-def start(files_dir: str) -> None:
-    """Start the server on 127.0.0.1:8000 using *files_dir* for the database."""
+def start(files_dir: str, github_repo: str = "") -> None:
+    """Start the server on 127.0.0.1:8001 using *files_dir* for the database."""
     db_path = Path(files_dir) / "vibe_coding.db"
 
     # Configure the process environment before importing the server module so
     # Path.home() and disk_status() resolve to the app's files directory.
     os.environ["VIBE_DB_PATH"] = str(db_path)
     os.environ.setdefault("HOME", files_dir)
+    if github_repo:
+        os.environ["GITHUB_REPO"] = github_repo
 
     # Import after environment setup.
     from personal_api_hub.server import Settings, make_server
@@ -40,7 +42,7 @@ def start(files_dir: str) -> None:
     _ensure_database(db_path)
 
     settings = Settings(db_path=db_path)
-    httpd = make_server("127.0.0.1", 8000, settings)
+    httpd = make_server("127.0.0.1", 8001, settings)
 
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()

@@ -854,5 +854,73 @@ class RouteTests(unittest.TestCase):
                 thread.join(timeout=2)
 
 
+class RobustnessTests(unittest.TestCase):
+    def test_db_query_degrades_when_table_missing(self) -> None:
+        with TemporaryDirectory() as tmp:
+            db = Path(tmp) / "empty.db"
+            sqlite3.connect(db).close()
+            # Existing file, no tables: summary/status must not raise.
+            summary = task_summary(db)
+            self.assertTrue(summary["available"])
+            self.assertEqual(summary["counts"], {})
+            self.assertEqual(status_payload(Settings(db_path=db))["ok"], True)
+
+
+class AuthTests(unittest.TestCase):
+    def _start(self, api_key: str) -> tuple[Any, threading.Thread, str]:
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        db = Path(tmp.name) / "tasks.db"
+        sqlite3.connect(db).close()
+        server = make_server("127.0.0.1", 0, Settings(db_path=db, api_key=api_key))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def _stop() -> None:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+        self.addCleanup(_stop)
+        host, port = server.server_address
+        return server, thread, f"http://{host}:{port}"
+
+    def _status(self, url: str, key: str | None) -> int:
+        headers = {"X-API-Key": key} if key is not None else {}
+        request = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=2) as response:
+                return response.status
+        except urllib.error.HTTPError as error:
+            return error.code
+
+    def test_no_key_allows_all_requests(self) -> None:
+        _, _, base = self._start(api_key="")
+        self.assertEqual(self._status(f"{base}/status", None), 200)
+
+    def test_missing_key_is_rejected(self) -> None:
+        _, _, base = self._start(api_key="secret")
+        self.assertEqual(self._status(f"{base}/status", None), 401)
+
+    def test_wrong_key_is_rejected(self) -> None:
+        _, _, base = self._start(api_key="secret")
+        self.assertEqual(self._status(f"{base}/status", "nope"), 401)
+
+    def test_correct_key_is_accepted(self) -> None:
+        _, _, base = self._start(api_key="secret")
+        self.assertEqual(self._status(f"{base}/status", "secret"), 200)
+
+    def test_health_is_public_without_key(self) -> None:
+        _, _, base = self._start(api_key="secret")
+        self.assertEqual(self._status(f"{base}/health", None), 200)
+
+    def test_api_key_defaults_from_environment(self) -> None:
+        import os
+        from unittest import mock
+
+        with mock.patch.dict(os.environ, {"API_KEY": "from-env"}):
+            self.assertEqual(Settings().api_key, "from-env")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
 import os
 import re
@@ -10,7 +11,7 @@ import signal
 import shutil
 import sqlite3
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -26,14 +27,20 @@ from personal_api_hub.enrichment import (
 HOME = Path.home()
 DEFAULT_DB_PATH = Path(os.environ.get("VIBE_DB_PATH", HOME / "vibe_coding.db"))
 DEFAULT_HOST = "0.0.0.0"
-DEFAULT_PORT = 8000
+DEFAULT_PORT = 8001
 DEFAULT_DEV_PORTS = ("3000", "5173", "8000", "8080", "8384", "11434")
+
+
+# Endpoints reachable without an API key even when one is configured, so health
+# checks and service discovery keep working.
+PUBLIC_PATHS = frozenset({"/", "/health"})
 
 
 @dataclass(frozen=True)
 class Settings:
     db_path: Path = DEFAULT_DB_PATH
     dev_ports: tuple[str, ...] = DEFAULT_DEV_PORTS
+    api_key: str = field(default_factory=lambda: os.environ.get("API_KEY", ""))
 
 
 def run_command(
@@ -202,6 +209,12 @@ def db_query(
     try:
         with con:
             return con.execute(query, params).fetchall()
+    except sqlite3.OperationalError as exc:
+        # A freshly-created database may not have the expected tables yet;
+        # degrade gracefully instead of crashing the request.
+        if "no such table" in str(exc):
+            return []
+        raise
     finally:
         con.close()
 
@@ -2068,7 +2081,32 @@ class ApiHandler(BaseHTTPRequestHandler):
         body = self.rfile.read(length).decode("utf-8")
         return json.loads(body)
 
+    def _authorized(self) -> bool:
+        """Return True if the request may proceed.
+
+        When ``Settings.api_key`` is empty (the default) every request is
+        allowed. Otherwise callers must send a matching ``X-API-Key`` header,
+        except for the public health/discovery endpoints. On failure a 401 is
+        written and ``False`` is returned.
+        """
+        api_key = self.settings.api_key
+        if not api_key:
+            return True
+        normalized_path = self.path.rstrip("/") or "/"
+        if normalized_path in PUBLIC_PATHS:
+            return True
+        provided = self.headers.get("X-API-Key", "")
+        if hmac.compare_digest(provided, api_key):
+            return True
+        self._send_json(
+            {"ok": False, "error": "unauthorized"},
+            HTTPStatus.UNAUTHORIZED,
+        )
+        return False
+
     def do_GET(self) -> None:
+        if not self._authorized():
+            return
         normalized_path = self.path.rstrip("/") or "/"
         if normalized_path == "/dashboard":
             self._send_html(DASHBOARD_HTML)
@@ -2114,6 +2152,8 @@ class ApiHandler(BaseHTTPRequestHandler):
         self._send_json(handler())
 
     def do_POST(self) -> None:
+        if not self._authorized():
+            return
         normalized_path = self.path.rstrip("/") or "/"
         if normalized_path == "/tasks":
             try:
@@ -2145,6 +2185,8 @@ class ApiHandler(BaseHTTPRequestHandler):
         )
 
     def do_PATCH(self) -> None:
+        if not self._authorized():
+            return
         normalized_path = self.path.rstrip("/") or "/"
         task_id = self._parse_task_id(normalized_path)
         if task_id is None:
@@ -2173,6 +2215,8 @@ class ApiHandler(BaseHTTPRequestHandler):
         self._send_json(result)
 
     def do_DELETE(self) -> None:
+        if not self._authorized():
+            return
         normalized_path = self.path.rstrip("/") or "/"
         task_id = self._parse_task_id(normalized_path)
         if task_id is None:
