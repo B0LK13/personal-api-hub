@@ -5,7 +5,9 @@ package dev.pixel.personalapihub.data.api
 import dev.pixel.personalapihub.data.model.AuditFailuresResponse
 import dev.pixel.personalapihub.data.model.EnrichmentPreview
 import dev.pixel.personalapihub.data.model.EnrichmentResult
+import dev.pixel.personalapihub.data.model.MotdResponse
 import dev.pixel.personalapihub.data.model.PortResponse
+import dev.pixel.personalapihub.data.model.SecurityAuditResponse
 import dev.pixel.personalapihub.data.model.TaskListResponse
 import dev.pixel.personalapihub.data.model.TaskPatch
 import dev.pixel.personalapihub.data.model.TaskResponse
@@ -83,6 +85,11 @@ class HubApi(baseUrl: String, apiKey: String = "") : HubApiClient {
 
     override suspend fun getAuditFailures(): AuditFailuresResponse =
         client.get("/audit/failures").body()
+
+    override suspend fun getMotd(): MotdResponse = client.get("/audit/motd").body()
+
+    override suspend fun getSecurityAudit(): SecurityAuditResponse =
+        client.get("/audit/security").body()
 
     override suspend fun getTask(id: Int): TaskResponse = client.get("/tasks/$id").body()
 

@@ -132,6 +132,50 @@ data class AuditFailuresResponse(
 )
 
 @Serializable
+data class MotdSummary(
+    @SerialName("audit_failures_count") val auditFailuresCount: Int = 0,
+    @SerialName("active_ports_count") val activePortsCount: Int = 0,
+    @SerialName("adb_devices_connected") val adbDevicesConnected: Int = 0,
+    @SerialName("ollama_running") val ollamaRunning: Boolean = false
+)
+
+@Serializable
+data class MotdResponse(
+    val ok: Boolean = false,
+    val timestamp: String = "",
+    val status: String = "ok",
+    @SerialName("motd_message") val motdMessage: String = "",
+    val summary: MotdSummary = MotdSummary(),
+    @SerialName("recent_failures") val recentFailures: List<AuditFailure> = emptyList()
+)
+
+@Serializable
+data class SecurityAlert(
+    val level: String = "ok",
+    val code: String = "",
+    val message: String = ""
+)
+
+@Serializable
+data class SecurityAuditSummary(
+    @SerialName("audit_failures_count") val auditFailuresCount: Int = 0,
+    @SerialName("disk_used_pct") val diskUsedPct: Double = 0.0,
+    @SerialName("mem_used_pct") val memUsedPct: Double = 0.0,
+    @SerialName("adb_devices") val adbDevices: Int = 0,
+    @SerialName("active_ports") val activePorts: Int = 0
+)
+
+@Serializable
+data class SecurityAuditResponse(
+    val ok: Boolean = false,
+    val timestamp: String = "",
+    val severity: String = "ok",
+    val alerts: List<SecurityAlert> = emptyList(),
+    val summary: SecurityAuditSummary = SecurityAuditSummary(),
+    @SerialName("recent_failures") val recentFailures: List<AuditFailure> = emptyList()
+)
+
+@Serializable
 data class TaskPatch(
     val name: String? = null,
     val status: String? = null,

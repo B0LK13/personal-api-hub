@@ -79,6 +79,16 @@ class TaskEditViewModel(private val provider: HubApiProvider) : ViewModel() {
         }
     }
 
+    fun proofreadNotes(context: android.content.Context) {
+        viewModelScope.launch {
+            if (uiState.notes.isNotBlank()) {
+                val repo = dev.pixel.personalapihub.data.repository.GenAiRepository(context)
+                val proofread = repo.proofreadNote(uiState.notes)
+                uiState = uiState.copy(notes = proofread)
+            }
+        }
+    }
+
     fun delete(taskId: Int, onDeleted: () -> Unit) {
         viewModelScope.launch {
             uiState = uiState.copy(isSaving = true, error = null)

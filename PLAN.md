@@ -153,13 +153,13 @@ Introduce a small settings section (env vars or a local config file) for values 
 
 ## Acceptance criteria
 
-- [ ] `PATCH /tasks/{id}` exists and validates input.
-- [ ] The dashboard can edit any open task without leaving the page.
-- [ ] GitHub issue references are extracted from notes where possible.
-- [ ] Due dates can be suggested and applied in bulk.
-- [ ] Empty fields are hidden or rendered gracefully, not repeated on every card.
-- [ ] `just ci` passes.
-- [ ] The dashboard still reflects real `~/vibe_coding.db` data.
+- [x] `PATCH /tasks/{id}` exists and validates input.
+- [x] The dashboard can edit any open task without leaving the page.
+- [x] GitHub issue references are extracted from notes where possible.
+- [x] Due dates can be suggested and applied in bulk.
+- [x] Empty fields are hidden or rendered gracefully, not repeated on every card.
+- [x] `just ci` passes.
+- [x] The dashboard still reflects real `~/vibe_coding.db` data.
 
 ## Suggested first step
 

@@ -254,8 +254,8 @@ Use `ContentNegotiation` with Kotlinx Serialization.
 
 ## Acceptance criteria
 
-- [ ] App installs and runs on Android.
-- [ ] Dashboard shows workstation status and open tasks from the Python server.
-- [ ] Tasks can be edited and created from the app.
-- [ ] App handles offline/server-unreachable states gracefully.
-- [ ] Code is structured with MVVM and can be unit-tested.
+- Blocked: app install/run verification needs an attached ADB target or an interactive Android package installer. `adb devices` reported no devices, and local `pm install --user 0 -r /data/local/tmp/personal-api-hub-debug.apk` failed inside this Termux/proot environment with a PackageInstaller `NullPointerException` before APK validation.
+- [x] Dashboard shows workstation status and open tasks from the Python server.
+- [x] Tasks can be edited and created from the app.
+- [x] App handles offline/server-unreachable states gracefully.
+- [x] Code is structured with MVVM and can be unit-tested.

@@ -36,13 +36,34 @@ class HubWidget : GlanceAppWidget() {
 
         val launchApp = actionStartActivity(Intent(context, MainActivity::class.java))
         provideContent {
-            WidgetBody(openCount, nextDue, launchApp)
+            WidgetBody(
+                openCount = openCount,
+                nextDue = nextDue,
+                securitySeverity = snapshot.securitySeverity,
+                securityAlertCount = snapshot.securityAlertCount,
+                onClick = launchApp
+            )
         }
     }
 }
 
 @androidx.compose.runtime.Composable
-private fun WidgetBody(openCount: Int, nextDue: Task?, onClick: Action) {
+private fun WidgetBody(
+    openCount: Int,
+    nextDue: Task?,
+    securitySeverity: String,
+    securityAlertCount: Int,
+    onClick: Action
+) {
+    val severityColor = when (securitySeverity) {
+        "critical" -> Color(0xFFEF4444)
+        "warning" -> Color(0xFFF59E0B)
+        else -> Color(0xFF22C55E)
+    }
+    val securityLabel = when {
+        securityAlertCount > 0 -> "$securityAlertCount alert(s) — ${securitySeverity.uppercase()}"
+        else -> "SECURE"
+    }
     Column(
         modifier = GlanceModifier
             .fillMaxSize()
@@ -52,6 +73,10 @@ private fun WidgetBody(openCount: Int, nextDue: Task?, onClick: Action) {
         verticalAlignment = Alignment.Vertical.CenterVertically
     ) {
         Text(
+            text = securityLabel,
+            style = TextStyle(color = ColorProvider(severityColor), fontWeight = FontWeight.Bold, fontSize = 11.sp)
+        )
+        Text(
             text = "Open tasks",
             style = TextStyle(color = ColorProvider(Color(0xFF9AA4B2)), fontSize = 12.sp)
         )
@@ -60,12 +85,12 @@ private fun WidgetBody(openCount: Int, nextDue: Task?, onClick: Action) {
             style = TextStyle(
                 color = ColorProvider(Color(0xFFE6EDF3)),
                 fontWeight = FontWeight.Bold,
-                fontSize = 28.sp
+                fontSize = 26.sp
             )
         )
         Text(
-            text = nextDue?.let { "Next: ${it.name}" } ?: "Nothing due",
-            style = TextStyle(color = ColorProvider(Color(0xFF9AA4B2)), fontSize = 12.sp),
+            text = nextDue?.let { "Next: ${it.name}" } ?: "No upcoming tasks",
+            style = TextStyle(color = ColorProvider(Color(0xFF9AA4B2)), fontSize = 11.sp),
             maxLines = 1
         )
     }

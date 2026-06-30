@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import errno
+import hashlib
 import hmac
 import json
 import os
@@ -10,9 +13,14 @@ import re
 import signal
 import shutil
 import sqlite3
+import struct
 import subprocess
+import sys
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import urllib.parse
+import urllib.request
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -22,6 +30,12 @@ from personal_api_hub.enrichment import (
     enrichment_apply,
     enrichment_preview,
 )
+
+
+# Ensure standard binary locations are in PATH so subprocess commands find tools like ollama and adb
+for _path_dir in ("/usr/local/bin", "/usr/bin", "/bin", f"{Path.home()}/.local/bin", f"{Path.home()}/bin"):
+    if _path_dir not in os.environ.get("PATH", "").split(os.pathsep):
+        os.environ["PATH"] = f"{_path_dir}{os.pathsep}{os.environ.get('PATH', '')}"
 
 
 HOME = Path.home()
@@ -153,17 +167,35 @@ def ollama_status() -> dict[str, Any]:
     if not command_exists("ollama"):
         return {"available": False, "running": False, "models": []}
     models: list[str] = []
+    running = process_running("ollama")
     result = run_command(["ollama", "list"], timeout=5.0)
     if result and result.returncode == 0:
         for line in result.stdout.splitlines()[1:]:
             parts = line.split()
             if parts:
                 models.append(parts[0])
-    return {"available": True, "running": process_running("ollama"), "models": models}
+        running = True
+    else:
+        try:
+            req = urllib.request.Request("http://127.0.0.1:11434/api/tags")
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                for m in data.get("models", []):
+                    if isinstance(m, dict) and "name" in m:
+                        models.append(m["name"])
+                running = True
+        except Exception:
+            pass
+    return {"available": True, "running": running, "models": models}
 
 
 def models_payload() -> dict[str, Any]:
-    return ollama_status()
+    payload = ollama_status()
+    payload["routing_tiers"] = [
+        {"tier": "on_device_nano", "target": "Pixel 10 Pro Gemini Nano", "recommended_for": "offline, low battery, quick proofreading"},
+        {"tier": "workstation_ollama", "target": "Linux Workstation Ollama", "recommended_for": "Wi-Fi, charging, complex generation"}
+    ]
+    return payload
 
 
 def audit_failures(db_path: Path = DEFAULT_DB_PATH, limit: int = 5) -> dict[str, Any]:
@@ -195,8 +227,135 @@ def audit_failures(db_path: Path = DEFAULT_DB_PATH, limit: int = 5) -> dict[str,
     return {"db_path": str(db_path), "available": True, "failures": failures}
 
 
+def motd_payload(
+    db_path: Path = DEFAULT_DB_PATH,
+    dev_ports: tuple[str, ...] = DEFAULT_DEV_PORTS,
+) -> dict[str, Any]:
+    failures_data = audit_failures(db_path, limit=5)
+    recent_failures = failures_data.get("failures", [])
+    fail_count = len(recent_failures)
+
+    ports = active_ports(dev_ports)
+    adb_data = android_payload()
+    adb_count = len(adb_data.get("devices", []))
+    ollama_data = ollama_status()
+    ollama_running = bool(ollama_data.get("running", False))
+
+    if fail_count >= 3:
+        status = "critical"
+        msg = f"CRITICAL: {fail_count} security command failure(s) detected in audit log"
+    elif fail_count > 0:
+        status = "warning"
+        msg = f"WARNING: {fail_count} security command failure(s) detected in audit log"
+    else:
+        status = "ok"
+        msg = "System operating normally. Workstation secure."
+
+    return {
+        "ok": True,
+        "timestamp": utc_now(),
+        "status": status,
+        "motd_message": msg,
+        "summary": {
+            "audit_failures_count": fail_count,
+            "active_ports_count": len(ports),
+            "adb_devices_connected": adb_count,
+            "ollama_running": ollama_running,
+        },
+        "recent_failures": recent_failures,
+    }
+
+
 def android_payload() -> dict[str, Any]:
     return adb_status()
+
+
+def security_audit_payload(
+    db_path: Path = DEFAULT_DB_PATH,
+    dev_ports: tuple[str, ...] = DEFAULT_DEV_PORTS,
+) -> dict[str, Any]:
+    """Structured security audit for push delivery and home-screen widget."""
+    failures_data = audit_failures(db_path, limit=20)
+    recent_failures = failures_data.get("failures", [])
+
+    disk = disk_status()
+    disk_pct = disk.get("used_pct", 0.0)
+    disk_alert = disk_pct >= 90.0
+
+    mem = read_meminfo()
+    mem_total = mem.get("MemTotal") or 1
+    mem_avail = mem.get("MemAvailable") or mem_total
+    mem_used_pct = round(100 * (1 - mem_avail / mem_total), 1) if mem_total else 0.0
+    mem_alert = mem_used_pct >= 95.0
+
+    adb_data = adb_status()
+    suspicious_tunnels = [t for t in adb_data.get("tunnels", []) if "4444" in t or "31337" in t]
+
+    alerts: list[dict[str, str]] = []
+    if recent_failures:
+        alerts.append({"level": "critical" if len(recent_failures) >= 3 else "warning",
+                        "code": "audit_failures",
+                        "message": f"{len(recent_failures)} command failure(s) in audit log"})
+    if disk_alert:
+        alerts.append({"level": "warning", "code": "disk_full",
+                        "message": f"Disk {disk_pct:.0f}% used"})
+    if mem_alert:
+        alerts.append({"level": "warning", "code": "mem_pressure",
+                        "message": f"Memory {mem_used_pct:.0f}% used"})
+    if suspicious_tunnels:
+        alerts.append({"level": "critical", "code": "suspicious_tunnel",
+                        "message": f"Unusual ADB tunnel(s): {', '.join(suspicious_tunnels)}"})
+
+    severity = "ok"
+    if any(a["level"] == "critical" for a in alerts):
+        severity = "critical"
+    elif alerts:
+        severity = "warning"
+
+    return {
+        "ok": True,
+        "timestamp": utc_now(),
+        "severity": severity,
+        "alerts": alerts,
+        "summary": {
+            "audit_failures_count": len(recent_failures),
+            "disk_used_pct": disk_pct,
+            "mem_used_pct": mem_used_pct,
+            "adb_devices": len(adb_data.get("devices", [])),
+            "active_ports": len(active_ports(dev_ports)),
+        },
+        "recent_failures": recent_failures[:5],
+    }
+
+
+# --- Minimal RFC 6455 WebSocket helpers (stdlib only) ---
+
+_WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+_WS_TELEMETRY_INTERVAL = 5.0  # seconds between telemetry pushes
+
+
+def _ws_accept_key(client_key: str) -> str:
+    digest = hashlib.sha1((client_key + _WS_MAGIC).encode()).digest()
+    return base64.b64encode(digest).decode()
+
+
+def _ws_encode_text(data: str) -> bytes:
+    payload = data.encode("utf-8")
+    n = len(payload)
+    header = bytearray([0x81])
+    if n <= 125:
+        header.append(n)
+    elif n <= 65535:
+        header.append(126)
+        header += struct.pack(">H", n)
+    else:
+        header.append(127)
+        header += struct.pack(">Q", n)
+    return bytes(header) + payload
+
+
+def _ws_encode_close() -> bytes:
+    return b"\x88\x00"
 
 
 def db_query(
@@ -210,9 +369,9 @@ def db_query(
         with con:
             return con.execute(query, params).fetchall()
     except sqlite3.OperationalError as exc:
-        # A freshly-created database may not have the expected tables yet;
+        # A database may not have the expected tables or columns yet;
         # degrade gracefully instead of crashing the request.
-        if "no such table" in str(exc):
+        if "no such table" in str(exc) or "no such column" in str(exc):
             return []
         raise
     finally:
@@ -261,28 +420,52 @@ def task_summary(db_path: Path = DEFAULT_DB_PATH) -> dict[str, Any]:
     }
 
 
-def task_items(db_path: Path = DEFAULT_DB_PATH, limit: int = 12) -> dict[str, Any]:
+def task_items(
+    db_path: Path = DEFAULT_DB_PATH,
+    limit: int = 12,
+    status_filter: str | None = None,
+    category_filter: str | None = None,
+    search_query: str | None = None,
+) -> dict[str, Any]:
     if not db_path.exists():
         return {"db_path": str(db_path), "available": False, "items": []}
 
+    conditions: list[str] = []
+    params: list[Any] = []
+
+    if status_filter:
+        conditions.append("status = ?")
+        params.append(status_filter)
+    else:
+        conditions.append("status != 'Completed'")
+
+    if category_filter:
+        conditions.append("category = ?")
+        params.append(category_filter)
+
+    if search_query:
+        conditions.append("(name LIKE ? OR notes LIKE ?)")
+        pattern = f"%{search_query}%"
+        params.extend([pattern, pattern])
+
+    where_clause = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+
+    query = f"""
+    SELECT id, name, status, category, priority, notes, created_at, updated_at, phase, due_date, project_id, recurrence, github_issue, completion_time
+    FROM tasks
+    {where_clause}
+    ORDER BY
+        CASE status WHEN 'In Progress' THEN 0 WHEN 'Todo' THEN 1 ELSE 2 END,
+        CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 WHEN 'low' THEN 2 ELSE 3 END,
+        CASE WHEN due_date IS NULL OR due_date = '' THEN 1 ELSE 0 END,
+        due_date ASC,
+        updated_at DESC,
+        id DESC
+    LIMIT ?
+    """
+    params.append(limit)
     try:
-        rows = db_query(
-            db_path,
-            """
-            SELECT id, name, status, category, priority, notes, created_at, updated_at, phase, due_date, project_id, recurrence, github_issue, completion_time
-            FROM tasks
-            WHERE status != 'Completed'
-            ORDER BY
-                CASE status WHEN 'In Progress' THEN 0 WHEN 'Todo' THEN 1 ELSE 2 END,
-                CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 WHEN 'low' THEN 2 ELSE 3 END,
-                CASE WHEN due_date IS NULL OR due_date = '' THEN 1 ELSE 0 END,
-                due_date ASC,
-                updated_at DESC,
-                id DESC
-            LIMIT ?
-            """,
-            (limit,),
-        )
+        rows = db_query(db_path, query, tuple(params))
     except sqlite3.Error:
         return {"db_path": str(db_path), "available": False, "items": []}
 
@@ -325,6 +508,34 @@ def task_items(db_path: Path = DEFAULT_DB_PATH, limit: int = 12) -> dict[str, An
         items.append(_build_task_item(row, today, project_name, tags))
 
     return {"db_path": str(db_path), "available": True, "items": items}
+
+
+def projects_payload(db_path: Path = DEFAULT_DB_PATH) -> dict[str, Any]:
+    if not db_path.exists():
+        return {"db_path": str(db_path), "available": False, "projects": []}
+    rows = db_query(db_path, "SELECT id, name, description FROM projects ORDER BY name")
+    projects = [
+        {"id": row["id"], "name": str(row["name"]), "description": str(row["description"] or "")}
+        for row in rows
+    ]
+    return {"db_path": str(db_path), "available": True, "projects": projects}
+
+
+def tags_payload(db_path: Path = DEFAULT_DB_PATH) -> dict[str, Any]:
+    if not db_path.exists():
+        return {"db_path": str(db_path), "available": False, "tags": []}
+    rows = db_query(db_path, "SELECT id, name, color FROM tags ORDER BY name")
+    tags = [
+        {"id": row["id"], "name": str(row["name"]), "color": str(row["color"] or "#888888")}
+        for row in rows
+    ]
+    return {"db_path": str(db_path), "available": True, "tags": tags}
+
+
+def tasks_export(db_path: Path = DEFAULT_DB_PATH) -> dict[str, Any]:
+    if not db_path.exists():
+        return {"db_path": str(db_path), "available": False, "items": []}
+    return task_items(db_path, limit=1000, status_filter=None)
 
 
 VALID_TASK_STATUSES = {"Todo", "In Progress", "Completed"}
@@ -2096,6 +2307,10 @@ class ApiHandler(BaseHTTPRequestHandler):
         if normalized_path in PUBLIC_PATHS:
             return True
         provided = self.headers.get("X-API-Key", "")
+        if not provided:
+            auth_header = self.headers.get("Authorization", "")
+            if auth_header.startswith("Bearer "):
+                provided = auth_header[7:].strip()
         if hmac.compare_digest(provided, api_key):
             return True
         self._send_json(
@@ -2107,7 +2322,15 @@ class ApiHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if not self._authorized():
             return
-        normalized_path = self.path.rstrip("/") or "/"
+        parsed_url = urllib.parse.urlparse(self.path)
+        raw_path = parsed_url.path
+        query_params = urllib.parse.parse_qs(parsed_url.query)
+        normalized_path = raw_path.rstrip("/") or "/"
+
+        if normalized_path == "/ws/telemetry":
+            self._handle_ws_telemetry()
+            return
+
         if normalized_path == "/dashboard":
             self._send_html(DASHBOARD_HTML)
             return
@@ -2130,17 +2353,42 @@ class ApiHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "item": payload["item"]})
             return
 
+        limit_val = 12
+        if query_params.get("limit") and query_params["limit"][0].isdigit():
+            limit_val = int(query_params["limit"][0])
+        status_val = query_params.get("status", [None])[0]
+        category_val = query_params.get("category", [None])[0]
+        search_val = query_params.get("search", [None])[0]
+
         routes = {
             "/": root_payload,
             "/health": health_payload,
             "/status": lambda: status_payload(self.settings),
+            "/projects": lambda: projects_payload(self.settings.db_path),
+            "/tags": lambda: tags_payload(self.settings.db_path),
             "/tasks/summary": lambda: task_summary(self.settings.db_path),
-            "/tasks/current": lambda: task_items(self.settings.db_path),
+            "/tasks/current": lambda: task_items(
+                self.settings.db_path,
+                limit=limit_val,
+                status_filter=status_val,
+                category_filter=category_val,
+                search_query=search_val,
+            ),
+            "/tasks/focus": lambda: task_items(
+                self.settings.db_path,
+                limit=limit_val,
+                status_filter=status_val,
+                category_filter=category_val,
+                search_query=search_val,
+            ),
+            "/tasks/export": lambda: tasks_export(self.settings.db_path),
             "/tasks/enrich/preview": lambda: enrichment_preview(self.settings.db_path),
             "/ports": lambda: ports_payload(self.settings.dev_ports),
             "/adb": android_payload,
             "/models": models_payload,
             "/audit/failures": lambda: audit_failures(self.settings.db_path),
+            "/audit/security": lambda: security_audit_payload(self.settings.db_path, self.settings.dev_ports),
+            "/audit/motd": lambda: motd_payload(self.settings.db_path, self.settings.dev_ports),
         }
         handler = routes.get(normalized_path)
         if handler is None:
@@ -2177,6 +2425,43 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._send_json(result, HTTPStatus.SERVICE_UNAVAILABLE)
                 return
             self._send_json(result)
+            return
+
+        if normalized_path == "/actions/adb/restart":
+            kill = run_command(["adb", "kill-server"], timeout=5.0)
+            if kill is None:
+                self._send_json({"ok": False, "error": "adb not available"}, HTTPStatus.SERVICE_UNAVAILABLE)
+                return
+            start = run_command(["adb", "start-server"], timeout=10.0)
+            ok = start is not None and start.returncode == 0
+            self._send_json({"ok": ok, "message": "ADB server restarted" if ok else start.stderr.strip() if start else "timeout"})
+            return
+
+        if normalized_path == "/actions/tunnel/refresh":
+            if not command_exists("adb"):
+                self._send_json({"ok": False, "error": "adb not available"}, HTTPStatus.SERVICE_UNAVAILABLE)
+                return
+            tunnels = adb_status().get("tunnels", [])
+            refreshed: list[str] = []
+            for tunnel in tunnels:
+                parts = tunnel.split()
+                if len(parts) >= 2:
+                    result = run_command(["adb", "reverse", parts[0], parts[1]], timeout=5.0)
+                    if result and result.returncode == 0:
+                        refreshed.append(tunnel)
+            self._send_json({"ok": True, "refreshed": refreshed, "count": len(refreshed)})
+            return
+
+        if normalized_path == "/actions/tasks/clear-completed":
+            try:
+                conn = sqlite3.connect(str(self.settings.db_path))
+                cur = conn.execute("DELETE FROM tasks WHERE status = 'Completed'")
+                conn.commit()
+                deleted = cur.rowcount
+                conn.close()
+                self._send_json({"ok": True, "deleted": deleted})
+            except sqlite3.Error as exc:
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
             return
 
         self._send_json(
@@ -2260,6 +2545,53 @@ class ApiHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _handle_ws_telemetry(self) -> None:
+        """Upgrade to WebSocket and stream telemetry JSON every N seconds."""
+        client_key = self.headers.get("Sec-WebSocket-Key", "")
+        upgrade = self.headers.get("Upgrade", "").lower()
+        if upgrade != "websocket" or not client_key:
+            self._send_json({"ok": False, "error": "WebSocket upgrade required"}, HTTPStatus.BAD_REQUEST)
+            return
+
+        accept = _ws_accept_key(client_key)
+        self.send_response(101, "Switching Protocols")
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", accept)
+        self.end_headers()
+        self.wfile.flush()
+        self.close_connection = False
+
+        sock = self.connection
+        sock.settimeout(_WS_TELEMETRY_INTERVAL)
+
+        def _telemetry() -> dict[str, Any]:
+            return {
+                "type": "telemetry",
+                "timestamp": utc_now(),
+                "status": status_payload(self.settings),
+                "tasks": task_summary(self.settings.db_path),
+                "security": security_audit_payload(self.settings.db_path, self.settings.dev_ports),
+            }
+
+        try:
+            while True:
+                msg = json.dumps(_telemetry(), sort_keys=True)
+                sock.sendall(_ws_encode_text(msg))
+                # Drain any incoming frames (pings/close) without blocking
+                try:
+                    header = sock.recv(2)
+                    if not header:
+                        break
+                    opcode = header[0] & 0x0F
+                    if opcode == 0x8:  # close frame
+                        sock.sendall(_ws_encode_close())
+                        break
+                except OSError:
+                    pass  # timeout — no data from client, keep streaming
+        except OSError:
+            pass  # client disconnected
+
 
 def make_server(
     host: str, port: int, settings: Settings = Settings()
@@ -2278,13 +2610,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--db", type=Path, default=DEFAULT_DB_PATH)
     args = parser.parse_args(argv)
 
-    server = make_server(args.host, args.port, Settings(db_path=args.db))
+    try:
+        server = make_server(args.host, args.port, Settings(db_path=args.db))
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            raise
+        print(
+            f"error: {args.host}:{args.port} is already in use; "
+            "choose a free port with --port or stop the existing process",
+            file=sys.stderr,
+        )
+        return 1
     host, port = server.server_address
     print(f"personal-api-hub listening on http://{host}:{port}")
 
     def _shutdown(signum: int, frame: Any) -> None:
         print("\nshutting down")
-        server.shutdown()
+        threading.Thread(target=server.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGTERM, _shutdown)
     signal.signal(signal.SIGINT, _shutdown)

@@ -4,7 +4,9 @@ import dev.pixel.personalapihub.data.api.HubApiClient
 import dev.pixel.personalapihub.data.model.AuditFailuresResponse
 import dev.pixel.personalapihub.data.model.EnrichmentPreview
 import dev.pixel.personalapihub.data.model.EnrichmentResult
+import dev.pixel.personalapihub.data.model.MotdResponse
 import dev.pixel.personalapihub.data.model.PortResponse
+import dev.pixel.personalapihub.data.model.SecurityAuditResponse
 import dev.pixel.personalapihub.data.model.Task
 import dev.pixel.personalapihub.data.model.TaskListResponse
 import dev.pixel.personalapihub.data.model.TaskPatch
@@ -34,6 +36,11 @@ class FakeHubApi : HubApiClient {
     override suspend fun getPorts(): PortResponse = PortResponse(available = false)
     override suspend fun getAuditFailures(): AuditFailuresResponse =
         AuditFailuresResponse(available = false)
+
+    override suspend fun getMotd(): MotdResponse = MotdResponse(ok = true)
+
+    override suspend fun getSecurityAudit(): SecurityAuditResponse =
+        SecurityAuditResponse(ok = true, severity = "ok")
 
     override suspend fun getTask(id: Int): TaskResponse = taskResponse
 

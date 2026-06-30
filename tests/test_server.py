@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import socket
 import shutil
 import sqlite3
 import subprocess
+import sys
+import time
 import threading
 import unittest
 import urllib.error
@@ -23,12 +28,17 @@ from personal_api_hub.server import (
     DASHBOARD_HTML,
     DEFAULT_DB_PATH,
     Settings,
+    _ws_accept_key,
+    _ws_encode_text,
     audit_failures,
     db_query,
     health_payload,
+    main,
     make_server,
+    motd_payload,
     ports_payload,
     root_payload,
+    security_audit_payload,
     status_payload,
     task_create,
     task_delete,
@@ -66,6 +76,18 @@ class PayloadTests(unittest.TestCase):
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["service"], "personal-api-hub")
         self.assertIn("time", payload)
+
+    def test_main_reports_occupied_port_without_traceback(self) -> None:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                result = main(["--host", "127.0.0.1", "--port", str(port)])
+
+        self.assertEqual(result, 1)
+        self.assertIn("is already in use", stderr.getvalue())
+        self.assertNotIn("Traceback", stderr.getvalue())
 
     def test_default_db_path_points_to_home_vibe_database(self) -> None:
         self.assertEqual(DEFAULT_DB_PATH, Path.home() / "vibe_coding.db")
@@ -623,6 +645,105 @@ class PayloadTests(unittest.TestCase):
             self.assertEqual(len(payload["failures"]), 1)
             self.assertEqual(payload["failures"][0]["command"], "bad command")
 
+    def test_motd_payload(self) -> None:
+        with TemporaryDirectory() as tmp:
+            db = Path(tmp) / "audit.db"
+            con = sqlite3.connect(db)
+            with con:
+                con.execute("CREATE TABLE audit_log (ts TEXT, command TEXT, exit_code INTEGER)")
+                con.execute("INSERT INTO audit_log (ts, command, exit_code) VALUES ('2026-01-01T00:00:00', 'failed_cmd', 1)")
+            con.close()
+
+            payload = motd_payload(db)
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["status"], "warning")
+            self.assertIn("WARNING", payload["motd_message"])
+            self.assertEqual(payload["summary"]["audit_failures_count"], 1)
+
+
+    def test_security_audit_payload(self) -> None:
+        with TemporaryDirectory() as tmp:
+            db = Path(tmp) / "audit.db"
+            con = sqlite3.connect(db)
+            with con:
+                con.execute("CREATE TABLE audit_log (ts TEXT, command TEXT, exit_code INTEGER)")
+                for i in range(3):
+                    con.execute(
+                        "INSERT INTO audit_log (ts, command, exit_code) VALUES (?, ?, ?)",
+                        (f"2026-01-0{i+1}T00:00:00", f"fail_{i}", 1),
+                    )
+            con.close()
+
+            payload = security_audit_payload(db)
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["severity"], "critical")
+            codes = [a["code"] for a in payload["alerts"]]
+            self.assertIn("audit_failures", codes)
+            self.assertEqual(payload["summary"]["audit_failures_count"], 3)
+            self.assertIn("timestamp", payload)
+            self.assertIn("recent_failures", payload)
+
+    def test_security_audit_ok_when_no_failures(self) -> None:
+        with TemporaryDirectory() as tmp:
+            db = Path(tmp) / "clean.db"
+            con = sqlite3.connect(db)
+            with con:
+                con.execute("CREATE TABLE audit_log (ts TEXT, command TEXT, exit_code INTEGER)")
+            con.close()
+            payload = security_audit_payload(db)
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["severity"], "ok")
+            self.assertEqual(payload["alerts"], [])
+
+    def test_ws_helpers(self) -> None:
+        key = "dGhlIHNhbXBsZSBub25jZQ=="
+        accept = _ws_accept_key(key)
+        self.assertEqual(accept, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+
+        text_frame = _ws_encode_text("hello")
+        self.assertEqual(text_frame[0], 0x81)  # FIN + text opcode
+        self.assertEqual(text_frame[1], 5)     # payload length
+        self.assertEqual(text_frame[2:], b"hello")
+
+    def test_ws_telemetry_route_rejects_plain_http(self) -> None:
+        with TemporaryDirectory() as tmp:
+            db = Path(tmp) / "tasks.db"
+            sqlite3.connect(db).close()
+            server = make_server("127.0.0.1", 0, Settings(db_path=db))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            host, port = server.server_address
+            try:
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(f"http://{host}:{port}/ws/telemetry")
+                self.assertEqual(ctx.exception.code, 400)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+    def test_audit_security_route(self) -> None:
+        with TemporaryDirectory() as tmp:
+            db = Path(tmp) / "tasks.db"
+            con = sqlite3.connect(db)
+            with con:
+                con.execute("CREATE TABLE audit_log (ts TEXT, command TEXT, exit_code INTEGER)")
+            con.close()
+            server = make_server("127.0.0.1", 0, Settings(db_path=db))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            host, port = server.server_address
+            try:
+                data = urllib.request.urlopen(f"http://{host}:{port}/audit/security")
+                payload = json.loads(data.read())
+                self.assertTrue(payload["ok"])
+                self.assertIn("severity", payload)
+                self.assertIn("alerts", payload)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
 
 class RouteTests(unittest.TestCase):
     def test_routes(self) -> None:
@@ -720,6 +841,47 @@ class RouteTests(unittest.TestCase):
         )
         with urllib.request.urlopen(request, timeout=2) as response:
             return json.loads(response.read().decode("utf-8"))
+
+    def test_cli_server_terminates_on_sigterm(self) -> None:
+        with TemporaryDirectory() as tmp:
+            db = Path(tmp) / "tasks.db"
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = sock.getsockname()[1]
+
+            process = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "personal_api_hub",
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(port),
+                    "--db",
+                    str(db),
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                for _ in range(30):
+                    try:
+                        health = self._get_json(f"http://127.0.0.1:{port}/health")
+                        if health["ok"]:
+                            break
+                    except OSError:
+                        time.sleep(0.1)
+                else:
+                    self.fail("server did not start")
+
+                process.terminate()
+                process.wait(timeout=5)
+                self.assertEqual(process.returncode, 0)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)
 
     def test_task_mutation_routes(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -853,6 +1015,141 @@ class RouteTests(unittest.TestCase):
                 server.server_close()
                 thread.join(timeout=2)
 
+    def test_projects_tags_export_and_filtering(self) -> None:
+        with TemporaryDirectory() as tmp:
+            db = Path(tmp) / "tasks.db"
+            con = sqlite3.connect(db)
+            with con:
+                con.execute(
+                    """
+                    CREATE TABLE tasks (
+                        id INTEGER PRIMARY KEY,
+                        name TEXT,
+                        status TEXT,
+                        category TEXT,
+                        priority TEXT,
+                        notes TEXT,
+                        created_at TEXT,
+                        updated_at TEXT,
+                        phase INTEGER,
+                        due_date TEXT,
+                        project_id INTEGER,
+                        recurrence TEXT,
+                        github_issue TEXT,
+                        completion_time TEXT
+                    )
+                    """
+                )
+                con.execute("CREATE TABLE projects (id INTEGER PRIMARY KEY, name TEXT, description TEXT)")
+                con.execute("CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT, color TEXT)")
+                con.execute("INSERT INTO projects (id, name, description) VALUES (1, 'Project Alpha', 'First project')")
+                con.execute("INSERT INTO tags (id, name, color) VALUES (10, 'urgent', '#ff0000')")
+                con.execute(
+                    """
+                    INSERT INTO tasks (id, name, status, category, priority, notes, created_at, updated_at, phase, due_date, project_id, recurrence, github_issue, completion_time)
+                    VALUES (1, 'Fix bug', 'In Progress', 'work', 'high', 'Need to fix issue #12', '2026-01-01', '2026-01-02', 1, '2026-06-30', 1, NULL, '12', NULL),
+                           (2, 'Write docs', 'Todo', 'general', 'medium', 'Documentation notes', '2026-01-01', '2026-01-02', 0, NULL, NULL, NULL, NULL, NULL)
+                    """
+                )
+            con.close()
+
+            server = make_server("127.0.0.1", 0, Settings(db_path=db))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            host, port = server.server_address
+            base = f"http://{host}:{port}"
+            try:
+                projects = self._get_json(f"{base}/projects")
+                self.assertTrue(projects["available"])
+                self.assertEqual(len(projects["projects"]), 1)
+                self.assertEqual(projects["projects"][0]["name"], "Project Alpha")
+
+                tags = self._get_json(f"{base}/tags")
+                self.assertTrue(tags["available"])
+                self.assertEqual(len(tags["tags"]), 1)
+                self.assertEqual(tags["tags"][0]["name"], "urgent")
+
+                export = self._get_json(f"{base}/tasks/export")
+                self.assertTrue(export["available"])
+                self.assertEqual(len(export["items"]), 2)
+
+                filtered = self._get_json(f"{base}/tasks/current?status=In%20Progress")
+                self.assertTrue(filtered["available"])
+                self.assertEqual(len(filtered["items"]), 1)
+                self.assertEqual(filtered["items"][0]["name"], "Fix bug")
+
+                searched = self._get_json(f"{base}/tasks/current?search=docs")
+                self.assertTrue(searched["available"])
+                self.assertEqual(len(searched["items"]), 1)
+                self.assertEqual(searched["items"][0]["name"], "Write docs")
+
+                focused = self._get_json(f"{base}/tasks/focus")
+                self.assertTrue(focused["available"])
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+
+    def test_action_routes(self) -> None:
+        with TemporaryDirectory() as tmp:
+            db = Path(tmp) / "tasks.db"
+            con = sqlite3.connect(db)
+            with con:
+                con.execute(
+                    """
+                    CREATE TABLE tasks (
+                        id INTEGER PRIMARY KEY,
+                        name TEXT,
+                        status TEXT,
+                        category TEXT,
+                        priority TEXT,
+                        notes TEXT,
+                        created_at TEXT,
+                        updated_at TEXT,
+                        phase INTEGER,
+                        due_date TEXT,
+                        project_id INTEGER,
+                        recurrence TEXT,
+                        github_issue TEXT,
+                        completion_time TEXT
+                    )
+                    """
+                )
+                con.execute(
+                    """
+                    INSERT INTO tasks (id, name, status) VALUES
+                        (1, 'Done task', 'Completed'),
+                        (2, 'Open task', 'Todo')
+                    """
+                )
+            con.close()
+
+            server = make_server("127.0.0.1", 0, Settings(db_path=db))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            host, port = server.server_address
+            base = f"http://{host}:{port}"
+            try:
+                # clear-completed removes only Completed tasks
+                result = self._request_json(f"{base}/actions/tasks/clear-completed", "POST")
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["deleted"], 1)
+
+                # remaining task is still there
+                remaining = self._get_json(f"{base}/tasks/current")
+                self.assertEqual(len(remaining["items"]), 1)
+                self.assertEqual(remaining["items"][0]["name"], "Open task")
+
+                # unknown action returns 404
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    self._request_json(f"{base}/actions/unknown/action", "POST")
+                self.assertEqual(ctx.exception.code, 404)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
 
 class RobustnessTests(unittest.TestCase):
     def test_db_query_degrades_when_table_missing(self) -> None:
@@ -885,8 +1182,13 @@ class AuthTests(unittest.TestCase):
         host, port = server.server_address
         return server, thread, f"http://{host}:{port}"
 
-    def _status(self, url: str, key: str | None) -> int:
-        headers = {"X-API-Key": key} if key is not None else {}
+    def _status(self, url: str, key: str | None, use_bearer: bool = False) -> int:
+        headers = {}
+        if key is not None:
+            if use_bearer:
+                headers["Authorization"] = f"Bearer {key}"
+            else:
+                headers["X-API-Key"] = key
         request = urllib.request.Request(url, headers=headers)
         try:
             with urllib.request.urlopen(request, timeout=2) as response:
@@ -909,6 +1211,10 @@ class AuthTests(unittest.TestCase):
     def test_correct_key_is_accepted(self) -> None:
         _, _, base = self._start(api_key="secret")
         self.assertEqual(self._status(f"{base}/status", "secret"), 200)
+
+    def test_bearer_token_is_accepted(self) -> None:
+        _, _, base = self._start(api_key="secret")
+        self.assertEqual(self._status(f"{base}/status", "secret", use_bearer=True), 200)
 
     def test_health_is_public_without_key(self) -> None:
         _, _, base = self._start(api_key="secret")
